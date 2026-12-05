@@ -22,7 +22,15 @@ import { UploadSheetModal } from './components/UploadSheetModal';
 import { TaskManagerPage } from './components/TaskManagerPage';
 import { PresentationMode } from './components/PresentationMode';
 import { exportToCsv, downloadWorkbookWithSubItemsTab } from './utils/sheetParser';
-import { getWorksForSelectedMonth, isSameMonth } from './utils/monthHelper';
+import {
+  getWorksForSelectedMonth,
+  isSameMonth,
+  getCurrentCalendarMonthLabel,
+  mergeAndSortMonths,
+  getLatestAvailableMonth,
+  getMonthSortKey,
+  normalizeMonth,
+} from './utils/monthHelper';
 import {
   saveDashboardToStorage,
   loadDashboardFromStorage,
@@ -90,6 +98,44 @@ function buildWorksCountSignature(works: WorkItem[]): string {
     .join('|');
 }
 
+const LAST_AUTO_MONTH_STORAGE_KEY = 'vzone_last_auto_month';
+
+function resolveInitialSelectedMonth(
+  storedSelectedMonth: string | undefined,
+  availableMonths: string[]
+): string {
+  const currentCalendarMonth = getCurrentCalendarMonthLabel();
+  const mergedMonths = mergeAndSortMonths([availableMonths], true);
+  const latestMonth = mergedMonths[mergedMonths.length - 1] || currentCalendarMonth;
+
+  let lastAutoMonth: string | null = null;
+  try {
+    lastAutoMonth = localStorage.getItem(LAST_AUTO_MONTH_STORAGE_KEY);
+  } catch {}
+
+  // Automatically advance to the latest / current calendar month whenever a new calendar month begins
+  if (!lastAutoMonth || !isSameMonth(lastAutoMonth, currentCalendarMonth)) {
+    try {
+      localStorage.setItem(LAST_AUTO_MONTH_STORAGE_KEY, currentCalendarMonth);
+    } catch {}
+    if (
+      !storedSelectedMonth ||
+      storedSelectedMonth === 'all' ||
+      getMonthSortKey(storedSelectedMonth) < getMonthSortKey(currentCalendarMonth)
+    ) {
+      return latestMonth;
+    }
+  }
+
+  if (storedSelectedMonth === 'all') return 'all';
+  if (storedSelectedMonth) {
+    const normalized = normalizeMonth(storedSelectedMonth);
+    const matched = mergedMonths.find((m) => isSameMonth(m, normalized));
+    return matched || normalized;
+  }
+  return latestMonth;
+}
+
 function getInitialDashboardSnapshot(): {
   data: DashboardData;
   meta: StorageMeta | null;
@@ -99,10 +145,25 @@ function getInitialDashboardSnapshot(): {
     const loaded = loadDashboardFromStorage();
     if (loaded?.data?.worksCompleted?.length) {
       const restoredWorks = restoreTopicsFromBackup(loaded.data.worksCompleted);
+      const mergedAvailableMonths = mergeAndSortMonths(
+        [loaded.data.availableMonths, initialDashboardData.availableMonths],
+        true
+      );
+      const resolvedSelectedMonth = resolveInitialSelectedMonth(
+        loaded.data.selectedMonth,
+        mergedAvailableMonths
+      );
+      const finalAvailableMonths =
+        resolvedSelectedMonth !== 'all'
+          ? mergeAndSortMonths([mergedAvailableMonths, [resolvedSelectedMonth]], true)
+          : mergedAvailableMonths;
       return {
         data: {
           ...loaded.data,
           sheetSourceUrl: loaded.data.sheetSourceUrl || DEFAULT_GOOGLE_SHEET_URL,
+          availableMonths: finalAvailableMonths,
+          selectedMonth: resolvedSelectedMonth,
+          period: resolvedSelectedMonth === 'all' ? 'All Months' : resolvedSelectedMonth,
           worksCompleted: restoredWorks,
         },
         meta: loaded.meta,
@@ -113,10 +174,18 @@ function getInitialDashboardSnapshot(): {
     // Fallback cleanly to initialDashboardData
   }
   const restoredDefaultWorks = restoreTopicsFromBackup(initialDashboardData.worksCompleted);
+  const defaultAvailableMonths = mergeAndSortMonths([initialDashboardData.availableMonths], true);
+  const resolvedDefaultMonth = resolveInitialSelectedMonth(
+    initialDashboardData.selectedMonth,
+    defaultAvailableMonths
+  );
   return {
     data: {
       ...initialDashboardData,
       sheetSourceUrl: DEFAULT_GOOGLE_SHEET_URL,
+      availableMonths: defaultAvailableMonths,
+      selectedMonth: resolvedDefaultMonth,
+      period: resolvedDefaultMonth === 'all' ? 'All Months' : resolvedDefaultMonth,
       worksCompleted: restoredDefaultWorks,
     },
     meta: null,
@@ -134,10 +203,7 @@ export default function App() {
   const [selectedMonth, setSelectedMonth] = useState<string>(
     () =>
       initialSnapshotRef.current!.data.selectedMonth ||
-      initialSnapshotRef.current!.data.availableMonths?.[
-        initialSnapshotRef.current!.data.availableMonths.length - 1
-      ] ||
-      'Oct 2026'
+      getLatestAvailableMonth(initialSnapshotRef.current!.data.availableMonths)
   );
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [searchQuery, setSearchQuery] = useState('');
@@ -327,6 +393,50 @@ export default function App() {
 
   const activeTaskUpdateRef = useRef(activeTaskUpdate);
   activeTaskUpdateRef.current = activeTaskUpdate;
+
+  const selectedMonthRef = useRef(selectedMonth);
+  selectedMonthRef.current = selectedMonth;
+
+  // Tracks whether the user explicitly picked a month in this session so background syncs never override it
+  const hasManualMonthSelectionRef = useRef(false);
+
+  const handleSelectMonth = useCallback(
+    (nextMonth: string) => {
+      const canonicalMonth =
+        nextMonth === 'all' ? 'all' : normalizeMonth(nextMonth);
+      hasManualMonthSelectionRef.current = true;
+      selectedMonthRef.current = canonicalMonth;
+      setSelectedMonth(canonicalMonth);
+
+      try {
+        localStorage.setItem(LAST_AUTO_MONTH_STORAGE_KEY, getCurrentCalendarMonthLabel());
+      } catch {}
+
+      setData((prev) => {
+        const nextAvailableMonths =
+          canonicalMonth === 'all'
+            ? mergeAndSortMonths([prev.availableMonths], true)
+            : mergeAndSortMonths([prev.availableMonths, [canonicalMonth]], true);
+
+        const nextPeriod =
+          canonicalMonth === 'all' ? 'All Months' : canonicalMonth;
+
+        const updatedDashboard: DashboardData = {
+          ...prev,
+          selectedMonth: canonicalMonth,
+          period: nextPeriod,
+          availableMonths: nextAvailableMonths,
+        };
+
+        saveDashboardToStorage(updatedDashboard);
+        if (!isViewOnlyRef.current) {
+          saveSharedDashboardData(updatedDashboard).catch(console.warn);
+        }
+        return updatedDashboard;
+      });
+    },
+    []
+  );
 
   // Permanent in-memory mirror of Firestore config/deliverable_notes vault
   const cloudDeliverableNotesRef = useRef<{
@@ -544,9 +654,25 @@ export default function App() {
           ...(freshData.workListNotes || {}),
         };
 
+        const mergedAvailableMonths = mergeAndSortMonths(
+          [
+            dataRef.current.availableMonths,
+            freshData.availableMonths,
+            selectedMonthRef.current !== 'all' ? [selectedMonthRef.current] : [],
+          ],
+          true
+        );
+        const preservedMonth =
+          selectedMonthRef.current ||
+          mergedAvailableMonths[mergedAvailableMonths.length - 1] ||
+          getCurrentCalendarMonthLabel();
+
         const mergedData: DashboardData = {
           ...freshData,
           sheetSourceUrl: currentUrl,
+          availableMonths: mergedAvailableMonths,
+          selectedMonth: preservedMonth,
+          period: preservedMonth === 'all' ? 'All Months' : preservedMonth,
           worksCompleted: mergedWorks,
           workListNotes: mergedNotes,
           activeTaskUpdate: activeTaskUpdateRef.current,
@@ -702,9 +828,41 @@ export default function App() {
           );
           saveTopicsBackup(mergedWorks);
 
+          const currentCalMonth = getCurrentCalendarMonthLabel();
+          const mergedAvailableMonths = mergeAndSortMonths(
+            [
+              prev.availableMonths,
+              cloudDashboard.availableMonths,
+              selectedMonthRef.current !== 'all' ? [selectedMonthRef.current] : [],
+            ],
+            true
+          );
+
+          // Respect manual selection and never let stale older months in cloud revert current month rollover
+          let effectiveMonth = selectedMonthRef.current;
+          if (!hasManualMonthSelectionRef.current && cloudDashboard.selectedMonth) {
+            const cloudChoice =
+              cloudDashboard.selectedMonth === 'all'
+                ? 'all'
+                : normalizeMonth(cloudDashboard.selectedMonth);
+            if (
+              cloudChoice === 'all' ||
+              getMonthSortKey(cloudChoice) >= getMonthSortKey(currentCalMonth)
+            ) {
+              effectiveMonth = cloudChoice;
+            }
+          }
+          if (!effectiveMonth) {
+            effectiveMonth =
+              mergedAvailableMonths[mergedAvailableMonths.length - 1] || currentCalMonth;
+          }
+
           const merged: DashboardData = {
             ...cloudDashboard,
             sheetSourceUrl: cloudDashboard.sheetSourceUrl || DEFAULT_GOOGLE_SHEET_URL,
+            availableMonths: mergedAvailableMonths,
+            selectedMonth: effectiveMonth,
+            period: effectiveMonth === 'all' ? 'All Months' : effectiveMonth,
             worksCompleted: mergedWorks,
             workListNotes: mergedNotes,
             activeTaskUpdate:
@@ -722,10 +880,18 @@ export default function App() {
         }
 
         setIsSavedInStorage(true);
-        if (cloudDashboard.selectedMonth) {
-          setSelectedMonth(cloudDashboard.selectedMonth);
-        } else if (cloudDashboard.availableMonths && cloudDashboard.availableMonths.length > 0) {
-          setSelectedMonth(cloudDashboard.availableMonths[cloudDashboard.availableMonths.length - 1]);
+        if (!hasManualMonthSelectionRef.current && cloudDashboard.selectedMonth) {
+          const currentCalMonth = getCurrentCalendarMonthLabel();
+          const cloudChoice =
+            cloudDashboard.selectedMonth === 'all'
+              ? 'all'
+              : normalizeMonth(cloudDashboard.selectedMonth);
+          if (
+            cloudChoice === 'all' ||
+            getMonthSortKey(cloudChoice) >= getMonthSortKey(currentCalMonth)
+          ) {
+            setSelectedMonth(cloudChoice);
+          }
         }
       }
     });
@@ -744,7 +910,7 @@ export default function App() {
 
             const monthlySub = { ...(w.monthlySubItems || {}) };
             for (const item of relevant) {
-              const mName = item.month || 'Nov 2026';
+              const mName = item.month || getCurrentCalendarMonthLabel();
               const currentList = monthlySub[mName] ? [...monthlySub[mName]] : [];
               const normItemTitle = item.title.trim().toLowerCase();
               const idx = currentList.findIndex(
@@ -971,14 +1137,37 @@ export default function App() {
     };
   }, [enrichWorkWithSavedNotesAndDetails, handleSyncGoogleSheet]);
 
-  // Sync selectedMonth when new data arrives
+  // Automatically include and roll over to the new calendar month if the browser tab stays open past month-end
   useEffect(() => {
-    if (data.selectedMonth) {
-      setSelectedMonth(data.selectedMonth);
-    } else if (data.availableMonths && data.availableMonths.length > 0) {
-      setSelectedMonth(data.availableMonths[data.availableMonths.length - 1]);
-    }
-  }, [data.selectedMonth, data.availableMonths]);
+    const checkCalendarMonthRollover = () => {
+      const currentCalMonth = getCurrentCalendarMonthLabel();
+      let lastAuto: string | null = null;
+      try {
+        lastAuto = localStorage.getItem(LAST_AUTO_MONTH_STORAGE_KEY);
+      } catch {}
+
+      if (!lastAuto || !isSameMonth(lastAuto, currentCalMonth)) {
+        try {
+          localStorage.setItem(LAST_AUTO_MONTH_STORAGE_KEY, currentCalMonth);
+        } catch {}
+        setData((prev) => ({
+          ...prev,
+          availableMonths: mergeAndSortMonths([prev.availableMonths], true),
+        }));
+        if (!hasManualMonthSelectionRef.current) {
+          setSelectedMonth(currentCalMonth);
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkCalendarMonthRollover();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, []);
 
   // Load from local storage on startup WITHOUT overwriting Cloud Firestore with potentially stale local cache
   useEffect(() => {
@@ -1005,9 +1194,21 @@ export default function App() {
         setActiveTaskUpdate(restoredActiveTaskUpdate);
         saveActiveTaskUpdateToStorage(restoredActiveTaskUpdate);
       }
+      const mergedAvailableMonths = mergeAndSortMonths(
+        [
+          loaded.data.availableMonths,
+          initialDashboardData.availableMonths,
+          selectedMonthRef.current !== 'all' ? [selectedMonthRef.current] : [],
+        ],
+        true
+      );
+      const activeMonth = selectedMonthRef.current || getLatestAvailableMonth(mergedAvailableMonths);
       const completeData: DashboardData = {
         ...loaded.data,
         sheetSourceUrl: loaded.data.sheetSourceUrl || DEFAULT_GOOGLE_SHEET_URL,
+        availableMonths: mergedAvailableMonths,
+        selectedMonth: activeMonth,
+        period: activeMonth === 'all' ? 'All Months' : activeMonth,
         worksCompleted: restoredWorks,
         activeTaskUpdate: restoredActiveTaskUpdate,
       };
@@ -1131,7 +1332,7 @@ export default function App() {
   const handleUpdateWorkItem = (id: string, updates: Partial<WorkItem>) => {
     if (isViewOnly) return;
     const targetMonth =
-      selectedMonth === 'all' ? data.availableMonths?.[data.availableMonths.length - 1] || 'Nov 2026' : selectedMonth;
+      selectedMonth === 'all' ? getLatestAvailableMonth(data.availableMonths) : selectedMonth;
 
     setData((prev) => {
       let updatedTargetWork: WorkItem | null = null;
@@ -1427,7 +1628,7 @@ export default function App() {
   ) => {
     if (isViewOnly) return;
     const newId = `work-${Date.now()}`;
-    const targetMonth = selectedMonth === 'all' ? (data.availableMonths?.[0] || 'Nov 2026') : selectedMonth;
+    const targetMonth = selectedMonth === 'all' ? getLatestAvailableMonth(data.availableMonths) : selectedMonth;
     const cleanLink = driveLink?.trim() || undefined;
     const newWork: WorkItem = {
       id: newId,
@@ -1462,10 +1663,46 @@ export default function App() {
     }
 
     setData((prev) => {
-      const nextWorks = [newWork, ...prev.worksCompleted];
+      const normActivity = activity.trim().toLowerCase();
+      const existingIndex = prev.worksCompleted.findIndex(
+        (w) => w.activity.trim().toLowerCase() === normActivity
+      );
+
+      let nextWorks: WorkItem[];
+      if (existingIndex >= 0) {
+        nextWorks = prev.worksCompleted.map((w, idx) => {
+          if (idx !== existingIndex) return w;
+          const updatedBreakdown = {
+            ...(w.monthlyBreakdown || {}),
+            [targetMonth]: count,
+          };
+          const updatedMonthlyNotes = notes?.trim()
+            ? { ...(w.monthlyNotes || {}), [targetMonth]: notes.trim() }
+            : w.monthlyNotes;
+          const updatedMonthlyLinks = cleanLink
+            ? { ...(w.monthlyDriveLinks || {}), [targetMonth]: cleanLink }
+            : w.monthlyDriveLinks;
+          return {
+            ...w,
+            count,
+            month: targetMonth,
+            category: category || w.category,
+            customNote: notes?.trim() || w.customNote,
+            driveLink: cleanLink || w.driveLink,
+            monthlyBreakdown: updatedBreakdown,
+            monthlyNotes: updatedMonthlyNotes,
+            monthlyDriveLinks: updatedMonthlyLinks,
+          };
+        });
+      } else {
+        nextWorks = [newWork, ...prev.worksCompleted];
+      }
+
+      const nextAvailableMonths = mergeAndSortMonths([prev.availableMonths, [targetMonth]], true);
       saveTopicsBackup(nextWorks);
-      const updatedDashboard = {
+      const updatedDashboard: DashboardData = {
         ...prev,
+        availableMonths: nextAvailableMonths,
         worksCompleted: nextWorks,
       };
       saveDashboardToStorage(updatedDashboard);
@@ -1473,7 +1710,7 @@ export default function App() {
       return updatedDashboard;
     });
     setIsSavedInStorage(true);
-    showToast(`Added deliverable "${activity}"!`);
+    showToast(`Added deliverable "${activity}" for ${targetMonth}!`);
   };
 
   const handleDeleteWorkItem = (id: string) => {
@@ -1494,7 +1731,7 @@ export default function App() {
 
   const handleAddSubItem = (workItemId: string, title: string, note?: string, driveLink?: string) => {
     if (isViewOnly) return;
-    const targetMonth = selectedMonth === 'all' ? (data.availableMonths?.[0] || 'Nov 2026') : selectedMonth;
+    const targetMonth = selectedMonth === 'all' ? getLatestAvailableMonth(data.availableMonths) : selectedMonth;
     const cleanId = workItemId.replace(/^all-/, '');
     const newSubItem: DeliverableSubItem = {
       id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1647,7 +1884,7 @@ export default function App() {
     updates: { title?: string; note?: string; driveLink?: string }
   ) => {
     if (isViewOnly) return;
-    const targetMonth = selectedMonth === 'all' ? (data.availableMonths?.[0] || 'Nov 2026') : selectedMonth;
+    const targetMonth = selectedMonth === 'all' ? getLatestAvailableMonth(data.availableMonths) : selectedMonth;
     const cleanId = workItemId.replace(/^all-/, '');
 
     // Capture previous item values before state mutation so renames/edits sync accurately to Google Sheet
@@ -1786,7 +2023,7 @@ export default function App() {
 
   const handleDeleteSubItem = (workItemId: string, subItemId: string) => {
     if (isViewOnly) return;
-    const targetMonth = selectedMonth === 'all' ? (data.availableMonths?.[0] || 'Nov 2026') : selectedMonth;
+    const targetMonth = selectedMonth === 'all' ? getLatestAvailableMonth(data.availableMonths) : selectedMonth;
     const cleanId = workItemId.replace(/^all-/, '');
 
     const deliverableName =
@@ -1902,7 +2139,7 @@ export default function App() {
     };
 
     for (const w of works) {
-      const fallbackMonth = w.month || selectedMonth || 'Nov 2026';
+      const fallbackMonth = w.month || selectedMonth || getCurrentCalendarMonthLabel();
       if (w.driveLink && w.driveLink.trim()) {
         const dlKey = `${fallbackMonth.trim().toLowerCase()}|${w.activity.trim().toLowerCase()}`;
         if (!seenDeliverableLinks.has(dlKey)) {
@@ -2086,9 +2323,18 @@ export default function App() {
   };
 
   const handleResetData = () => {
-    setData(initialDashboardData);
-    saveSharedDashboardData(initialDashboardData).catch(console.warn);
-    setSelectedMonth(initialDashboardData.selectedMonth || 'Nov 2026');
+    const freshAvailableMonths = mergeAndSortMonths([initialDashboardData.availableMonths], true);
+    const freshLatest = freshAvailableMonths[freshAvailableMonths.length - 1] || getCurrentCalendarMonthLabel();
+    const resetDashboard: DashboardData = {
+      ...initialDashboardData,
+      availableMonths: freshAvailableMonths,
+      selectedMonth: freshLatest,
+      period: freshLatest,
+    };
+    setData(resetDashboard);
+    saveSharedDashboardData(resetDashboard).catch(console.warn);
+    hasManualMonthSelectionRef.current = false;
+    setSelectedMonth(freshLatest);
     setIsSavedInStorage(false);
     showToast('Reloaded sample report data.', 'info');
   };
@@ -2111,8 +2357,22 @@ export default function App() {
     const mergedWorks = restoreTopicsFromBackup(updatedNewWorks);
     saveTopicsBackup(mergedWorks);
 
+    const mergedAvailableMonths = mergeAndSortMonths(
+      [
+        dataRef.current.availableMonths,
+        newData.availableMonths,
+        selectedMonthRef.current !== 'all' ? [selectedMonthRef.current] : [],
+      ],
+      true
+    );
+    const nextMonth =
+      mergedAvailableMonths[mergedAvailableMonths.length - 1] || getCurrentCalendarMonthLabel();
+
     const mergedData: DashboardData = {
       ...newData,
+      availableMonths: mergedAvailableMonths,
+      selectedMonth: nextMonth,
+      period: nextMonth,
       worksCompleted: mergedWorks,
       workListNotes: {
         ...(cloudDeliverableNotesRef.current.workListNotes || {}),
@@ -2132,11 +2392,8 @@ export default function App() {
     if (mergedData.tasks && mergedData.tasks.length > 0) {
       handleUpdateTasks(mergedData.tasks);
     }
-    if (mergedData.selectedMonth) {
-      setSelectedMonth(mergedData.selectedMonth);
-    } else if (mergedData.availableMonths && mergedData.availableMonths.length > 0) {
-      setSelectedMonth(mergedData.availableMonths[mergedData.availableMonths.length - 1]);
-    }
+    hasManualMonthSelectionRef.current = false;
+    setSelectedMonth(nextMonth);
 
     if (saveToLocalMemory) {
       saveDashboardToStorage(mergedData);
@@ -2157,11 +2414,21 @@ export default function App() {
     }
   };
 
+  const effectiveAvailableMonths = mergeAndSortMonths(
+    [data.availableMonths, selectedMonth !== 'all' ? [selectedMonth] : []],
+    true
+  );
+  const latestAvailableMonth =
+    effectiveAvailableMonths[effectiveAvailableMonths.length - 1] ||
+    getCurrentCalendarMonthLabel();
+  const isViewingLatestMonth =
+    selectedMonth !== 'all' && isSameMonth(selectedMonth, latestAvailableMonth);
+
   // Filtered deliverables for current selected month:
   const monthWorks = getWorksForSelectedMonth(
     data.worksCompleted,
     selectedMonth,
-    data.availableMonths || []
+    effectiveAvailableMonths
   );
 
   // Filter by search query if any
@@ -2178,6 +2445,7 @@ export default function App() {
 
   const currentPeriodData: DashboardData = {
     ...data,
+    availableMonths: effectiveAvailableMonths,
     selectedMonth,
     worksCompleted: displayWorks,
   };
@@ -2385,10 +2653,31 @@ export default function App() {
                 <span className="text-[11px] font-extrabold uppercase tracking-widest text-[#E11D74]">
                   Monthly Report Dashboard
                 </span>
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  <span>Latest month</span>
-                </span>
+                {isViewingLatestMonth ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    <span>Latest month</span>
+                  </span>
+                ) : selectedMonth === 'all' ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
+                    <span>All periods</span>
+                  </span>
+                ) : (
+                  <>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                      <span>Archive month</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMonth(latestAvailableMonth)}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition-colors cursor-pointer"
+                    >
+                      <span>Jump to {latestAvailableMonth} →</span>
+                    </button>
+                  </>
+                )}
               </div>
 
               <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold text-[#1D1B48] tracking-tight">
@@ -2401,11 +2690,11 @@ export default function App() {
               </p>
             </div>
 
-            {/* Segmented Month Switcher Pill */}
+            {/* Segmented Month Switcher Pill + Manual Month Picker */}
             <BrandMonthSelector
-              availableMonths={data.availableMonths || ['Sep 2026', 'Oct 2026']}
+              availableMonths={effectiveAvailableMonths}
               selectedMonth={selectedMonth}
-              onSelectMonth={setSelectedMonth}
+              onSelectMonth={handleSelectMonth}
               allWorks={data.worksCompleted}
             />
           </div>
@@ -2474,7 +2763,7 @@ export default function App() {
             <div className="lg:col-span-7">
               <BrandWorksCompleted
                 works={displayWorks}
-                availableMonths={data.availableMonths || []}
+                availableMonths={effectiveAvailableMonths}
                 selectedMonth={selectedMonth}
                 allWorks={data.worksCompleted}
                 workListNote={data.workListNotes?.[`works_${selectedMonth}`] || ''}
@@ -2629,7 +2918,7 @@ export default function App() {
           data={data}
           tasks={tasks}
           selectedMonth={selectedMonth}
-          onSelectMonth={setSelectedMonth}
+          onSelectMonth={handleSelectMonth}
           onClose={() => setIsPresentationOpen(false)}
         />
       )}

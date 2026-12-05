@@ -33,6 +33,7 @@ import {
   markTopicsAsSynced,
   markTopicSignaturesAsSynced,
 } from '../utils/storage';
+import { getCurrentCalendarMonthLabel } from '../utils/monthHelper';
 
 interface UploadSheetModalProps {
   isOpen: boolean;
@@ -55,7 +56,7 @@ export const UploadSheetModal: React.FC<UploadSheetModalProps> = ({
   onUpdateSyncSettings,
   onDisconnectSheet,
   worksCompleted = [],
-  selectedMonth = 'Nov 2026',
+  selectedMonth = getCurrentCalendarMonthLabel(),
 }) => {
   const [googleSheetUrl, setGoogleSheetUrl] = useState(currentSheetUrl);
   const [isLoading, setIsLoading] = useState(false);
@@ -201,7 +202,7 @@ export const UploadSheetModal: React.FC<UploadSheetModalProps> = ({
       const params = new URLSearchParams({
         action: 'test',
         deliverable: 'Dashboard Connection Test',
-        month: selectedMonth || 'Nov 2026',
+        month: selectedMonth || getCurrentCalendarMonthLabel(),
         title: 'VZone Marketing Dashboard Connected',
         note: `Test row sent on ${new Date().toLocaleTimeString()} - Autosave verified!`,
       });
@@ -216,7 +217,7 @@ export const UploadSheetModal: React.FC<UploadSheetModalProps> = ({
         body: JSON.stringify({
           action: 'test',
           deliverable: 'Dashboard Connection Test',
-          month: selectedMonth || 'Nov 2026',
+          month: selectedMonth || getCurrentCalendarMonthLabel(),
           title: 'VZone Marketing Dashboard Connected',
           note: `Test row sent on ${new Date().toLocaleTimeString()} - Autosave verified!`,
         }),
@@ -294,7 +295,7 @@ export const UploadSheetModal: React.FC<UploadSheetModalProps> = ({
     };
 
     for (const w of worksCompleted) {
-      const fallbackMonth = w.month || selectedMonth || 'Nov 2026';
+      const fallbackMonth = w.month || selectedMonth || getCurrentCalendarMonthLabel();
       if (w.driveLink && w.driveLink.trim()) {
         const dlKey = `${fallbackMonth.trim().toLowerCase()}|${w.activity.trim().toLowerCase()}`;
         if (!seenDeliverableLinks.has(dlKey)) {

@@ -1,16 +1,20 @@
 import { DashboardData } from '../types';
+import { getCurrentCalendarMonthLabel, mergeAndSortMonths } from '../utils/monthHelper';
 
 export const DEFAULT_GOOGLE_SHEET_ID = '1hhkDMmIfj80Qbj8PKwXMNyJESmdX9EvfzNQQxaNsO0g';
 export const DEFAULT_GOOGLE_SHEET_URL = `https://docs.google.com/spreadsheets/d/${DEFAULT_GOOGLE_SHEET_ID}/edit?usp=sharing`;
 export const DEPRECATED_SHEET_IDS = ['1kjl8y3eBy0lJ8x8i4pk4pLhrBs4zy9jQ'];
 
+const defaultCurrentMonth = getCurrentCalendarMonthLabel();
+const defaultAvailableMonths = mergeAndSortMonths([['Sep 2026', 'Oct 2026', 'Nov 2026']], true);
+
 export const initialDashboardData: DashboardData = {
   fileName: 'Live Google Sheet',
   sheetSourceUrl: DEFAULT_GOOGLE_SHEET_URL,
   lastUpdated: 'Monthly Report - Active Period',
-  period: 'Nov 2026',
-  selectedMonth: 'Nov 2026',
-  availableMonths: ['Sep 2026', 'Oct 2026', 'Nov 2026'],
+  period: defaultCurrentMonth,
+  selectedMonth: defaultCurrentMonth,
+  availableMonths: defaultAvailableMonths,
   worksCompleted: [
     {
       id: 'work-1',

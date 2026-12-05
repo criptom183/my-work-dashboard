@@ -18,7 +18,7 @@ import {
   Link2,
 } from 'lucide-react';
 import { DashboardData, WorkItem, TaskItem } from '../types';
-import { computeMoMStats, getWorksForSelectedMonth } from '../utils/monthHelper';
+import { computeMoMStats, getWorksForSelectedMonth, mergeAndSortMonths } from '../utils/monthHelper';
 import { deduplicateSubItems } from '../utils/storage';
 import vzoneLogo from '../assets/vzone-logo.png';
 
@@ -50,7 +50,14 @@ export const PresentationMode: React.FC<PresentationModeProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [activeDetailModal, setActiveDetailModal] = useState<WorkItem | null>(null);
 
-  const availableMonths = data.availableMonths || ['Sep 2026', 'Oct 2026', 'Nov 2026'];
+  const availableMonths = useMemo(
+    () =>
+      mergeAndSortMonths(
+        [data.availableMonths, selectedMonth !== 'all' ? [selectedMonth] : []],
+        true
+      ),
+    [data.availableMonths, selectedMonth]
+  );
   const currentWorks = useMemo(
     () =>
       getWorksForSelectedMonth(

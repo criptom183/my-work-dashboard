@@ -216,11 +216,92 @@ export function normalizeMonth(str: any): string {
   if (foundMonth && foundYear) {
     return `${foundMonth.shortName} ${foundYear}`;
   } else if (foundMonth) {
-    return `${foundMonth.shortName} 2026`;
+    return `${foundMonth.shortName} ${new Date().getFullYear()}`;
   }
 
   // Fallback to capitalized trimmed text
   return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
+/**
+ * Returns the canonical label for the current calendar month (e.g., "Dec 2026").
+ */
+export function getCurrentCalendarMonthLabel(date: Date = new Date()): string {
+  const short = MONTH_SHORT_NAMES[date.getMonth()] || 'jan';
+  const shortCap = short.charAt(0).toUpperCase() + short.slice(1);
+  return `${shortCap} ${date.getFullYear()}`;
+}
+
+/**
+ * Formats a year + 0-based month index into canonical "Mon YYYY" label (e.g., "Dec 2026").
+ */
+export function formatYearMonthToLabel(year: number, monthIndex: number): string {
+  const clamped = ((monthIndex % 12) + 12) % 12;
+  const short = MONTH_SHORT_NAMES[clamped] || 'jan';
+  const shortCap = short.charAt(0).toUpperCase() + short.slice(1);
+  return `${shortCap} ${year}`;
+}
+
+/**
+ * Parses a canonical or loose month label into { year, monthIndex } (0-based monthIndex).
+ */
+export function parseMonthLabelToYearMonth(
+  label: string | undefined | null
+): { year: number; monthIndex: number } | null {
+  if (!label || label === 'all') return null;
+  const info = getMonthInfo(label);
+  if (!info) return null;
+  const year = info.year ? parseInt(info.year, 10) : new Date().getFullYear();
+  if (isNaN(year)) return null;
+  return { year, monthIndex: info.monthIndex };
+}
+
+/**
+ * Merges multiple month arrays, deduplicates equivalent month strings, optionally guarantees
+ * the current calendar month is included, and returns them sorted chronologically.
+ */
+export function mergeAndSortMonths(
+  monthLists: Array<string[] | undefined | null>,
+  includeCurrentMonth: boolean = true,
+  now: Date = new Date()
+): string[] {
+  const unique: string[] = [];
+
+  const addMonth = (raw: string | undefined | null) => {
+    if (!raw) return;
+    const trimmed = String(raw).trim();
+    if (!trimmed) return;
+    const lower = trimmed.toLowerCase();
+    if (lower === 'all' || lower === 'all months' || lower === 'current month') return;
+    const normalized = normalizeMonth(trimmed);
+    if (!unique.some((existing) => isSameMonth(existing, normalized))) {
+      unique.push(normalized);
+    }
+  };
+
+  for (const list of monthLists) {
+    if (!Array.isArray(list)) continue;
+    for (const m of list) {
+      addMonth(m);
+    }
+  }
+
+  if (includeCurrentMonth) {
+    addMonth(getCurrentCalendarMonthLabel(now));
+  }
+
+  return sortMonthsChronologically(unique);
+}
+
+/**
+ * Returns the chronologically latest month from a list, defaulting to the current calendar month.
+ */
+export function getLatestAvailableMonth(
+  months: string[] | undefined | null,
+  now: Date = new Date()
+): string {
+  const merged = mergeAndSortMonths([months], true, now);
+  return merged[merged.length - 1] || getCurrentCalendarMonthLabel(now);
 }
 
 /**
@@ -238,7 +319,7 @@ export function getMonthSortKey(monthStr: string): number {
 
   const words = lower.split(/\s+/);
   let monthIndex = 0;
-  let year = 2026;
+  let year = new Date().getFullYear();
 
   for (const w of words) {
     if (MONTH_ALIASES[w]) {

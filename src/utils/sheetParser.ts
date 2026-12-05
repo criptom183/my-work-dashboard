@@ -16,6 +16,8 @@ import {
   normalizeMonth,
   sortMonthsChronologically,
   isSameMonth,
+  getCurrentCalendarMonthLabel,
+  mergeAndSortMonths,
 } from './monthHelper';
 import { parseTasksFromRows } from './googleSheetsTasksSync';
 import { deduplicateSubItems } from './storage';
@@ -360,6 +362,12 @@ export function parseExcelWorkbook(workbook: XLSX.WorkBook, fileName: string): D
 
   // Deduplicate and consolidate all work items across all parsed sheets / months
   const monthSet = new Set<string>();
+  for (const sheetName of monthSheets) {
+    const norm = normalizeMonth(sheetName);
+    if (norm && norm !== 'All Months' && norm !== 'Current Month') {
+      monthSet.add(norm);
+    }
+  }
   for (const w of works) {
     if (w.month && w.month !== 'All Months' && w.month !== 'Current Month') {
       monthSet.add(w.month);
@@ -373,8 +381,8 @@ export function parseExcelWorkbook(workbook: XLSX.WorkBook, fileName: string): D
     }
   }
 
-  const sortedMonths = sortMonthsChronologically(Array.from(monthSet));
-  const latestMonth = sortedMonths.length > 0 ? sortedMonths[sortedMonths.length - 1] : 'Current Month';
+  const sortedMonths = mergeAndSortMonths([Array.from(monthSet)], true);
+  const latestMonth = sortedMonths.length > 0 ? sortedMonths[sortedMonths.length - 1] : getCurrentCalendarMonthLabel();
 
   // Map by normalized activity name
   const activityMap = new Map<
@@ -502,7 +510,7 @@ export function parseExcelWorkbook(workbook: XLSX.WorkBook, fileName: string): D
         }
 
         const rawMonth = row[monthCol];
-        const normMonth = rawMonth ? normalizeMonth(rawMonth) : latestMonth || 'Nov 2026';
+        const normMonth = rawMonth ? normalizeMonth(rawMonth) : latestMonth || getCurrentCalendarMonthLabel();
         const rawNote = row[noteCol] !== undefined && row[noteCol] !== null ? String(row[noteCol]).trim() : '';
         let rawDriveLink =
           driveLinkCol !== -1 && row[driveLinkCol] !== undefined && row[driveLinkCol] !== null
@@ -597,8 +605,8 @@ export function parseExcelWorkbook(workbook: XLSX.WorkBook, fileName: string): D
   }
 
   const finalWorks = consolidatedWorks.length > 0 ? consolidatedWorks : works;
-  const availableMonths = sortedMonths.length > 0 ? sortedMonths : ['Current Month'];
-  const selectedMonth = availableMonths[availableMonths.length - 1];
+  const availableMonths = mergeAndSortMonths([sortedMonths], true);
+  const selectedMonth = availableMonths[availableMonths.length - 1] || getCurrentCalendarMonthLabel();
 
   return {
     fileName,

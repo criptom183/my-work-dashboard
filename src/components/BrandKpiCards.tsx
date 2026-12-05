@@ -1,7 +1,7 @@
 import React from 'react';
 import { AlignLeft, Star } from 'lucide-react';
 import { DashboardData, WorkItem } from '../types';
-import { computeMoMStats } from '../utils/monthHelper';
+import { computeMoMStats, getCurrentCalendarMonthLabel } from '../utils/monthHelper';
 
 interface BrandKpiCardsProps {
   data: DashboardData;
@@ -18,7 +18,7 @@ export const BrandKpiCards: React.FC<BrandKpiCardsProps> = ({
   const totalItemsDelivered = works.reduce((acc, curr) => acc + curr.count, 0);
   const totalWorkStreams = works.length;
 
-  const selectedMonth = data.selectedMonth || 'Oct 2026';
+  const selectedMonth = data.selectedMonth || getCurrentCalendarMonthLabel();
   const availableMonths = data.availableMonths || [];
   const worksForMoM = allWorks && allWorks.length > 0 ? allWorks : data.worksCompleted;
   const momStats = computeMoMStats(worksForMoM, selectedMonth, availableMonths);
@@ -41,8 +41,8 @@ export const BrandKpiCards: React.FC<BrandKpiCardsProps> = ({
     momStats.prevMonth !== null &&
     momStats.deltaCount !== null &&
     momStats.percentChange !== null;
-  const prevMonthName = momStats.prevMonth || 'Sep 2026';
-  const prevMonthTotal = momStats.prevTotal ?? 100;
+  const prevMonthName = momStats.prevMonth || '';
+  const prevMonthTotal = momStats.prevTotal ?? 0;
   const isNegative = (momStats.deltaCount ?? 0) < 0;
   const deltaFormatted = Math.abs(momStats.deltaCount ?? 0);
   const percentFormatted =

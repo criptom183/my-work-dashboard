@@ -19,6 +19,7 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import { TaskItem, DashboardData, SyncSettings, ActiveTaskUpdate } from '../types';
 import { isTaskDeleted, markTaskAsDeleted } from './taskStorage';
+import { getCurrentCalendarMonthLabel } from './monthHelper';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -344,8 +345,8 @@ export function subscribeToSharedDashboardData(
               fileName: raw.fileName || 'VZONE.XLSX',
               sheetSourceUrl: raw.sheetSourceUrl || '',
               lastUpdated: raw.lastUpdated || new Date().toLocaleDateString(),
-              period: raw.period || raw.selectedMonth || 'Nov 2026',
-              selectedMonth: raw.selectedMonth || 'Nov 2026',
+              period: raw.period || raw.selectedMonth || getCurrentCalendarMonthLabel(),
+              selectedMonth: raw.selectedMonth || getCurrentCalendarMonthLabel(),
               availableMonths: Array.isArray(raw.availableMonths) ? raw.availableMonths : [],
               worksCompleted: raw.worksCompleted,
               workListNotes:

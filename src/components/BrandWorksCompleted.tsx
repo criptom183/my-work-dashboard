@@ -22,7 +22,7 @@ import {
   Link2,
 } from 'lucide-react';
 import { WorkItem, DeliverableSubItem } from '../types';
-import { isSameMonth } from '../utils/monthHelper';
+import { isSameMonth, getCurrentCalendarMonthLabel } from '../utils/monthHelper';
 import { deduplicateSubItems } from '../utils/storage';
 
 function normalizeDriveHref(url?: string): string {
@@ -116,7 +116,7 @@ function getActivityIcon(activityName: string) {
 export const BrandWorksCompleted: React.FC<BrandWorksCompletedProps> = ({
   works,
   availableMonths = [],
-  selectedMonth = 'Nov 2026',
+  selectedMonth = getCurrentCalendarMonthLabel(),
   allWorks = [],
   workListNote = '',
   onUpdateWorkListNote,
